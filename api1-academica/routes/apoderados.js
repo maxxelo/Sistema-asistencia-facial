@@ -4,6 +4,16 @@ const pool    = require('../db/connection');
 const { verificarToken, soloAdmin, adminOProfesor } = require('../middleware/auth');
 const { validarPersona } = require('../lib/validaciones');
 
+// Las mismas opciones que ofrece el formulario
+const PARENTESCOS = ['Madre', 'Padre', 'Abuelo/a', 'Tío/a', 'Tutor legal', 'Otro'];
+
+function validarApoderado(datos) {
+  if (datos.parentesco && !PARENTESCOS.includes(datos.parentesco)) {
+    return `Parentesco no válido: usa ${PARENTESCOS.join(', ')}`;
+  }
+  return validarPersona(datos, { campos: ['nombre'] });
+}
+
 // Normaliza id_alumnos (array) / id_alumno (legacy) a un array de enteros sin repetidos.
 // Devuelve null si no se envió ninguno de los dos (= no tocar los vínculos).
 function leerIdsAlumnos(body) {
@@ -58,7 +68,7 @@ router.post('/', verificarToken, soloAdmin, async (req, res) => {
   const idsAlumnos = leerIdsAlumnos(req.body) || [];
   if (!rut || !nombre)
     return res.status(400).json({ error: 'Campos requeridos: rut, nombre' });
-  const errorDatos = validarPersona(req.body, { campos: ['nombre', 'parentesco'] });
+  const errorDatos = validarApoderado(req.body);
   if (errorDatos) return res.status(400).json({ error: errorDatos });
   const client = await pool.connect();
   try {
@@ -91,7 +101,7 @@ router.put('/:id', verificarToken, soloAdmin, async (req, res) => {
   const { id } = req.params;
   const { rut, nombre, telefono, email, parentesco, direccion, activo } = req.body;
   const idsAlumnos = leerIdsAlumnos(req.body);
-  const errorDatos = validarPersona(req.body, { campos: ['nombre', 'parentesco'] });
+  const errorDatos = validarApoderado(req.body);
   if (errorDatos) return res.status(400).json({ error: errorDatos });
   const client = await pool.connect();
   try {
