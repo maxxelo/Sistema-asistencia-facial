@@ -134,6 +134,27 @@ async function registrarRostro(idAlumno, descriptores) {
     }
   }
 
+  // Un rostro pertenece a un solo alumno: si alguna captura queda dentro del umbral de reconocimiento
+  // de un rostro ya registrado de OTRO alumno, el reconocimiento no podría distinguirlos y marcaría
+  // presente al equivocado. Se rechaza e indica a quién pertenece.
+  const otros = await pool.query(`
+    SELECT r.id_alumno, r.descriptor_facial, a.nombre, a.apellido_paterno, a.rut
+    FROM rostros r
+    JOIN alumnos a ON a.id = r.id_alumno
+    WHERE r.activo = TRUE AND r.id_alumno <> $1
+  `, [idAlumno])
+  const umbral = await obtenerUmbral()
+  for (const fila of otros.rows) {
+    const guardados = partirDescriptores((fila.descriptor_facial || []).map(Number))
+    const coincide = lista.some(nuevo => guardados.some(g => calcularDistancia(nuevo, g) <= umbral))
+    if (coincide) {
+      const err = new Error(`Este rostro ya está registrado para ${fila.nombre} ${fila.apellido_paterno} ` +
+        `(${fila.rut}). Un rostro solo puede pertenecer a un alumno: si ese registro es un error, elimínalo primero.`)
+      err.codigo = 'ROSTRO_DUPLICADO'
+      throw err
+    }
+  }
+
   const plano = lista.flat()
   await pool.query(`
     INSERT INTO rostros (id_alumno, descriptor_facial, activo)

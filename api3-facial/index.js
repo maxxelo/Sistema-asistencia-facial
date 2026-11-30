@@ -71,8 +71,9 @@ app.post('/rostros', verificarToken, soloAdmin, async (req, res) => {
       mensaje: `Rostro registrado correctamente (${capturas} captura${capturas > 1 ? 's' : ''})`
     })
   } catch (err) {
-    // 403: la solicitud es válida pero falta el consentimiento del apoderado
-    res.status(err.codigo === 'SIN_CONSENTIMIENTO' ? 403 : 400).json({ error: err.message })
+    // 403: falta el consentimiento del apoderado · 409: ese rostro ya pertenece a otro alumno
+    const estado = { SIN_CONSENTIMIENTO: 403, ROSTRO_DUPLICADO: 409 }[err.codigo] || 400
+    res.status(estado).json({ error: err.message })
   }
 })
 
@@ -93,12 +94,14 @@ app.get('/rostros/:id_alumno', verificarToken, soloAdmin, async (req, res) => {
 })
 
 // DELETE /rostros/:id_alumno — eliminar rostro de un alumno (solo admin)
+// Se borra la fila: un dato biométrico de un menor no se conserva "desactivado" (R.40, Ley 21.719),
+// igual que al revocar el consentimiento.
 app.delete('/rostros/:id_alumno', verificarToken, soloAdmin, async (req, res) => {
   const id = parseInt(req.params.id_alumno)
   if (isNaN(id)) return res.status(400).json({ error: 'id_alumno inválido' })
   try {
     const r = await pool.query(
-      'UPDATE rostros SET activo = FALSE WHERE id_alumno = $1 AND activo = TRUE RETURNING id',
+      'DELETE FROM rostros WHERE id_alumno = $1 AND activo = TRUE RETURNING id',
       [id]
     )
     if (!r.rows.length) return res.status(404).json({ error: 'No se encontró rostro activo para este alumno' })

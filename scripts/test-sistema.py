@@ -2,6 +2,7 @@
 """Prueba de extremo a extremo del sistema (APIs 1-4).
    Uso: python scripts/test-sistema.py"""
 import json
+import subprocess
 import urllib.request
 import urllib.error
 import sys
@@ -101,6 +102,8 @@ st, r = llamar("POST", BASE3 + "/rostros",
                token=TOKEN)
 check("registro multi-rostro (3 capturas) con token", st == 200 and "3 capturas" in str(r),
       f"status {st}: {r}")
+st, r = llamar("POST", BASE3 + "/rostros", {"id_alumno": 1, "descriptor": descriptor_falso}, token=TOKEN)
+check("volver a registrar el rostro del mismo alumno lo reemplaza", st == 200, f"status {st}: {r}")
 st, r = llamar("POST", BASE3 + "/rostros",
                {"id_alumno": 1, "descriptor": [0.1] * 64}, token=TOKEN)
 check("descriptor de tamaño inválido → 400", st == 400, f"status {st}: {r}")
@@ -143,12 +146,31 @@ st, r = llamar("PUT", BASE1 + "/alumnos/5/consentimiento",
 check("otorgar con apoderado vinculado", st == 200 and r.get("consentimiento_biometrico") is True,
       f"status {st}: {r}")
 st, r = llamar("POST", BASE3 + "/rostros", {"id_alumno": 5, "descriptor": descriptor_falso}, token=TOKEN)
+check("el rostro del alumno 1 no se puede registrar a otro alumno → 409",
+      st == 409 and "ya está registrado" in str(r.get("error", "")), f"status {st}: {r}")
+descriptor_otro = [-0.1] * 128          # otra persona: lejos del descriptor del alumno 1
+st, r = llamar("POST", BASE3 + "/rostros", {"id_alumno": 5, "descriptor": descriptor_otro}, token=TOKEN)
 check("registrar rostro CON consentimiento", st == 200, f"status {st}: {r}")
 st, r = llamar("PUT", BASE1 + "/alumnos/5/consentimiento", {"otorgado": False}, token=TOKEN)
 check("revocar elimina el rostro (derecho de cancelación)", st == 200 and r.get("rostro_eliminado") is True,
       f"status {st}: {r}")
 st, r = llamar("GET", BASE3 + "/rostros/5", token=TOKEN)
 check("el rostro ya no existe tras revocar", st == 404, f"status {st}: {r}")
+
+# Eliminar un rostro lo borra de la base (no lo deja "desactivado" con el descriptor guardado)
+st, r = llamar("DELETE", BASE3 + "/rostros/1", token=TOKEN)
+check("eliminar rostro del alumno 1", st == 200, f"status {st}: {r}")
+st, r = llamar("GET", BASE3 + "/rostros/1", token=TOKEN)
+check("tras eliminarlo ya no aparece", st == 404, f"status {st}: {r}")
+try:
+    filas = subprocess.run(["docker", "exec", "colegio_db", "psql", "-U", "admin", "-d", "colegio_db", "-At", "-c",
+                            "SELECT COUNT(*) FROM rostros WHERE id_alumno = 1"],
+                           capture_output=True, text=True, timeout=20).stdout.strip()
+    check("el descriptor se borró de la base, no solo se desactivó", filas == "0", f"filas: {filas!r}")
+except (OSError, subprocess.TimeoutExpired) as e:
+    print(f"  ⚠️ no se pudo consultar la base con docker ({e}); se omite esa verificación")
+st, r = llamar("DELETE", BASE3 + "/rostros/1", token=TOKEN)
+check("eliminar un rostro que ya no existe → 404", st == 404, f"status {st}: {r}")
 st, r = llamar("POST", BASE1 + "/login", {"nombre_usuario": "profesor1", "password": "profesor123"})
 TOKEN_PROF = r.get("token", "")
 st, r = llamar("PUT", BASE1 + "/alumnos/5/consentimiento", {"otorgado": False}, token=TOKEN_PROF)

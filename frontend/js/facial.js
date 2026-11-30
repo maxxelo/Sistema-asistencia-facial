@@ -239,8 +239,8 @@ async function _registrarRostro(idAlumno, divReg) {
       body: JSON.stringify({ id_alumno: parseInt(idAlumno), descriptores })
     })
     const d = await r.json()
-    divReg.innerHTML = r.ok ? `<span class="mensaje-ok">${d.mensaje}</span>`
-                             : `<span class="mensaje-err">${d.error}</span>`
+    divReg.innerHTML = r.ok ? `<span class="mensaje-ok">${_escHtml(d.mensaje)}</span>`
+                             : `<span class="mensaje-err">${_escHtml(d.error)}</span>`
     if (r.ok) {
       _alumnoTieneRostro[parseInt(idAlumno)] = true
       await cargarSelectAlumnos()
