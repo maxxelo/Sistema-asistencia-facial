@@ -366,6 +366,126 @@ check("contraseña que cumple la política → 201", st == 201, f"status {st}: {
 st, r = llamar("PATCH", BASE1 + f"/usuarios/{(r or {}).get('id')}/password", {"nueva_password": "sinmayus1!"}, token=TOKEN)
 check("cambio a contraseña sin mayúscula → 400", st == 400, f"status {st}: {r}")
 
+print("══ CRUD: FALLAS DE LA AUDITORÍA DEL 30-11 ══")
+def rut(num):
+    s, m = 0, 2
+    for d in reversed(str(num)):
+        s += int(d) * m
+        m = 2 if m == 7 else m + 1
+    dv = 11 - s % 11
+    return f"{num}-{'0' if dv == 11 else 'K' if dv == 10 else dv}"
+
+# Importación: una fila con error no tumba a las demás
+rut_rep = llamar("GET", BASE1 + "/alumnos/1", token=TOKEN)[1].get("rut")
+st, r = llamar("POST", BASE1 + "/alumnos/importar", {"alumnos": [
+    {"rut": rut(17171717), "nombre": "Ana", "apellido_paterno": "Uno", "curso": "1"},
+    {"rut": rut_rep, "nombre": "Repetido", "apellido_paterno": "Dos", "curso": "1"},
+    {"rut": rut(18181818), "nombre": "Beto", "apellido_paterno": "Tres", "curso": "1"}]}, token=TOKEN)
+ruts = [a.get("rut") for a in llamar("GET", BASE1 + "/alumnos", token=TOKEN)[1]]
+check("importar alumnos: el RUT repetido no anula las filas válidas",
+      st == 200 and r.get("importados") == 2 and rut(17171717) in ruts and rut(18181818) in ruts, f"status {st}: {r}")
+st, r = llamar("POST", BASE1 + "/alumnos/importar", {"alumnos": [
+    {"rut": rut(13131313), "nombre": "Ceci", "apellido_paterno": "Cuatro", "curso": "999"}]}, token=TOKEN)
+check("importar alumnos: un curso por número inexistente se informa en la fila",
+      st == 200 and r.get("importados") == 0 and "curso" in str(r.get("errores", "")), f"status {st}: {r}")
+rut_prof = llamar("GET", BASE1 + "/profesores/1", token=TOKEN)[1].get("rut")
+st, r = llamar("POST", BASE1 + "/profesores/importar", {"profesores": [
+    {"rut": rut(19191919), "nombre": "Carla", "apellido_paterno": "Uno"},
+    {"rut": rut_prof, "nombre": "Repetido", "apellido_paterno": "Dos"},
+    {"rut": rut(16161616), "nombre": "Dario", "apellido_paterno": "Tres"}]}, token=TOKEN)
+ruts = [p.get("rut") for p in llamar("GET", BASE1 + "/profesores", token=TOKEN)[1]]
+check("importar profesores: el RUT repetido no anula las filas válidas",
+      st == 200 and r.get("importados") == 2 and rut(19191919) in ruts and rut(16161616) in ruts, f"status {st}: {r}")
+
+# Períodos
+st, p_act = llamar("POST", BASE1 + "/periodos",
+                   {"nombre": "Auditoría", "fecha_inicio": "2026-08-01", "fecha_fin": "2026-12-15", "activo": True}, token=TOKEN)
+st, r = llamar("POST", BASE1 + "/periodos",
+               {"nombre": "Malo", "fecha_inicio": "2026-13-45", "fecha_fin": "2026-12-15", "activo": True}, token=TOKEN)
+activos = [p for p in llamar("GET", BASE1 + "/periodos", token=TOKEN)[1] if p.get("activo")]
+check("período con fecha inválida → 400 y el período activo se mantiene", st == 400 and len(activos) == 1, f"status {st}: {r} · activos {len(activos)}")
+st, r = llamar("POST", BASE1 + "/periodos", {"nombre": "Al revés", "fecha_inicio": "2026-12-01", "fecha_fin": "2026-03-01"}, token=TOKEN)
+check("período con término antes del inicio → 400", st == 400, f"status {st}: {r}")
+
+# Notas: una asignatura dictada en dos cursos se califica curso por curso
+st, ev_len = llamar("POST", BASE1 + "/evaluaciones", {"nombre": "Prueba 1", "fecha": "2026-09-10", "id_asignatura": 2,
+                                                      "id_periodo": p_act.get("id"), "tipo_evaluacion": "prueba"}, token=TOKEN)
+st, r = llamar("GET", BASE1 + f"/evaluaciones/{ev_len.get('id')}/calificaciones", token=TOKEN)
+check("notas: la evaluación ofrece los dos cursos donde se dicta la asignatura", st == 200 and len(r.get("cursos", [])) == 2, f"status {st}: {str(r)[:120]}")
+st, r2 = llamar("GET", BASE1 + f"/evaluaciones/{ev_len.get('id')}/calificaciones?id_curso=2", token=TOKEN)
+check("notas: se pueden cargar los alumnos del segundo curso", st == 200 and r2.get("evaluacion", {}).get("id_curso") == 2 and len(r2.get("calificaciones", [])) > 0,
+      f"status {st}: {str(r2)[:120]}")
+st, r = llamar("POST", BASE1 + "/evaluaciones", {"nombre": "X", "fecha": "2026-09-10", "id_asignatura": 2,
+                                                 "id_periodo": p_act.get("id"), "porcentaje": 150}, token=TOKEN)
+check("evaluación con ponderación 150 → 400", st == 400, f"status {st}: {r}")
+st, r = llamar("PUT", BASE1 + f"/evaluaciones/{ev_len.get('id')}", {"tipo_evaluacion": "cualquiera"}, token=TOKEN)
+check("editar evaluación con un tipo inválido → 400", st == 400, f"status {st}: {r}")
+st, e60 = llamar("POST", BASE1 + "/evaluaciones", {"nombre": "P60", "fecha": "2026-09-01", "id_asignatura": 1, "id_periodo": p_act.get("id"), "porcentaje": 60}, token=TOKEN)
+st, e40 = llamar("POST", BASE1 + "/evaluaciones", {"nombre": "P40", "fecha": "2026-09-02", "id_asignatura": 1, "id_periodo": p_act.get("id"), "porcentaje": 40}, token=TOKEN)
+llamar("POST", BASE1 + f"/evaluaciones/{e60.get('id')}/calificaciones", {"calificaciones": [{"id_alumno": 1, "nota": 7.0}]}, token=TOKEN)
+llamar("POST", BASE1 + f"/evaluaciones/{e40.get('id')}/calificaciones", {"calificaciones": [{"id_alumno": 1, "nota": 2.0}]}, token=TOKEN)
+prom = [p for p in llamar("GET", BASE1 + "/evaluaciones/alumno/1", token=TOKEN)[1].get("promedios", []) if p.get("periodo") == "Auditoría"]
+check("promedio ponderado: 7,0 al 60 % y 2,0 al 40 % dan 5,0", prom and float(prom[0].get("promedio")) == 5.0, str(prom))
+st, r = llamar("PUT", BASE1 + f"/evaluaciones/{e60.get('id')}", {"id_asignatura": 2}, token=TOKEN)
+check("una evaluación con notas no cambia de asignatura → 409", st == 409, f"status {st}: {r}")
+
+# Usuarios
+st, r = llamar("POST", BASE1 + "/usuarios", {"nombre_usuario": "profesorsuelto", "password": "Clave.Segura2026", "tipo_persona": "profesor"}, token=TOKEN)
+check("cuenta de profesor sin profesor asociado → 400", st == 400, f"status {st}: {r}")
+st, a2 = llamar("POST", BASE1 + "/usuarios", {"nombre_usuario": "admin.dos", "password": "Clave.Segura2026", "tipo_persona": "admin"}, token=TOKEN)
+T2 = llamar("POST", BASE1 + "/login", {"nombre_usuario": "admin.dos", "password": "Clave.Segura2026"})[1].get("token")
+st, r = llamar("PUT", BASE1 + f"/usuarios/{a2.get('id')}", {"activo": False}, token=T2)
+check("un admin no se desactiva a sí mismo editando → 400", st == 400, f"status {st}: {r}")
+st, r = llamar("PUT", BASE1 + f"/usuarios/{a2.get('id')}", {"tipo_persona": "nadie"}, token=TOKEN)
+check("editar usuario con un tipo inválido → 400", st == 400, f"status {st}: {r}")
+
+# Apoderado que dio el consentimiento
+st, apo = llamar("POST", BASE1 + "/apoderados", {"rut": rut(15151515), "nombre": "Carmen Soto", "telefono": "+56922223333", "parentesco": "Madre"}, token=TOKEN)
+llamar("POST", BASE1 + f"/apoderados/{apo.get('id')}/vincular", {"id_alumno": 3}, token=TOKEN)
+llamar("PUT", BASE1 + "/alumnos/3/consentimiento", {"otorgado": True, "id_apoderado": apo.get("id")}, token=TOKEN)
+st, r = llamar("DELETE", BASE1 + f"/apoderados/{apo.get('id')}", token=TOKEN)
+check("no se elimina al apoderado que dio un consentimiento vigente → 409", st == 409 and "consentimiento" in str(r.get("error", "")), f"status {st}: {r}")
+st, r = llamar("DELETE", BASE1 + f"/apoderados/{apo.get('id')}/desvincular/3", token=TOKEN)
+check("ni se desvincula de ese alumno → 409", st == 409, f"status {st}: {r}")
+
+# Historial: horarios, alumnos, cursos, profesores y asignaturas
+st, r = llamar("PUT", BASE1 + "/horarios/4", {"id_curso": 2}, token=TOKEN)
+check("un horario con asistencia no cambia de curso → 409", st == 409, f"status {st}: {r}")
+st, r = llamar("DELETE", BASE1 + "/alumnos/1", token=TOKEN)
+check("un alumno con asistencias o notas no se elimina: se indica desactivarlo → 409", st == 409 and "Desactív" in str(r.get("error", "")), f"status {st}: {r}")
+st, r = llamar("PATCH", BASE1 + "/alumnos/2/desactivar", {}, token=TOKEN)
+activo = llamar("GET", BASE1 + "/alumnos/2", token=TOKEN)[1].get("activo")
+check("desactivar alumno conserva el registro como inactivo", st == 200 and activo is False, f"status {st}: {r}")
+st, r = llamar("PATCH", BASE1 + "/alumnos/2/reactivar", {}, token=TOKEN)
+check("y se puede reactivar", st == 200, f"status {st}: {r}")
+st, r = llamar("PATCH", BASE1 + "/cursos/1/desactivar", {}, token=TOKEN)
+check("un curso con alumnos activos no se desactiva → 409", st == 409, f"status {st}: {r}")
+st, r = llamar("PATCH", BASE1 + "/profesores/1/desactivar", {}, token=TOKEN)
+check("un profesor con clases asignadas no se desactiva → 409", st == 409, f"status {st}: {r}")
+st, pnuevo = llamar("POST", BASE1 + "/profesores", {"rut": rut(12121212), "nombre": "Elena", "apellido_paterno": "Mora"}, token=TOKEN)
+llamar("POST", BASE1 + "/usuarios", {"nombre_usuario": "emora", "password": "Clave.Segura2026", "tipo_persona": "profesor",
+                                     "id_profesor": pnuevo.get("id")}, token=TOKEN)
+st, r = llamar("DELETE", BASE1 + f"/profesores/{pnuevo.get('id')}", token=TOKEN)
+check("un profesor con cuenta de acceso no se elimina (la cuenta quedaría suelta) → 409", st == 409 and "cuenta" in str(r.get("error", "")), f"status {st}: {r}")
+st, r = llamar("PATCH", BASE1 + f"/profesores/{pnuevo.get('id')}/desactivar", {}, token=TOKEN)
+cuenta_activa = [u for u in llamar("GET", BASE1 + "/usuarios", token=TOKEN)[1] if u.get("nombre_usuario") == "emora"]
+check("desactivar al profesor bloquea también su cuenta", st == 200 and cuenta_activa and cuenta_activa[0].get("activo") is False, f"status {st}: {r}")
+st, asz = llamar("POST", BASE1 + "/asignaturas", {"nombre": "Filosofia", "codigo": "FIL"}, token=TOKEN)
+llamar("POST", BASE1 + "/evaluaciones", {"nombre": "Ensayo", "fecha": "2026-09-05", "id_asignatura": asz.get("id"), "id_periodo": p_act.get("id")}, token=TOKEN)
+st, r = llamar("DELETE", BASE1 + f"/asignaturas/{asz.get('id')}", token=TOKEN)
+check("una asignatura con evaluaciones no se elimina → 409", st == 409, f"status {st}: {r}")
+
+# Datos mal enviados: mensaje claro (400), no error interno (500)
+for nombre, metodo, url, body in [
+        ("alumno con un curso inexistente", "POST", BASE1 + "/alumnos", {"rut": rut(14141414), "nombre": "Luis", "apellido_paterno": "Paz", "id_curso": 999}),
+        ("ficha médica de un alumno inexistente", "POST", BASE1 + "/ficha-medica", {"id_alumno": 999}),
+        ("id no numérico", "DELETE", BASE1 + "/comunicados/abc", None),
+        ("feriado con fecha inexistente", "POST", BASE1 + "/feriados", {"fecha": "2026-02-30", "descripcion": "x"}),
+        ("evaluación de una asignatura inexistente", "POST", BASE1 + "/evaluaciones",
+         {"nombre": "x", "fecha": "2026-09-10", "id_asignatura": 999, "id_periodo": p_act.get("id")})]:
+    st, r = llamar(metodo, url, body, token=TOKEN)
+    check(f"{nombre} → 400 con mensaje", st == 400, f"status {st}: {r}")
+
 print("══ CORS: SOLO LA RED LOCAL DEL COLEGIO ══")
 def preflight(url, origen, metodo):
     req = urllib.request.Request(url, method="OPTIONS")

@@ -1,6 +1,7 @@
 const express = require('express');
 const router  = express.Router();
 const pool    = require('../db/connection');
+const { responderErrorBD } = require('../lib/errores');
 const { verificarToken, soloAdmin, adminOProfesor } = require('../middleware/auth');
 
 // GET /ficha-medica/:id_alumno
@@ -18,6 +19,7 @@ router.get('/:id_alumno', verificarToken, adminOProfesor, async (req, res) => {
     if (!r.rows.length) return res.json(null);  // sin ficha aún
     res.json(r.rows[0]);
   } catch (err) {
+    if (responderErrorBD(res, err)) return;
     console.error('[GET /ficha-medica/:id]', err.message);
     res.status(500).json({ error: 'Error al obtener ficha médica' });
   }
@@ -46,6 +48,7 @@ router.post('/', verificarToken, soloAdmin, async (req, res) => {
   } catch (err) {
     if (err.code === '23505')
       return res.status(409).json({ error: 'Este alumno ya tiene ficha médica. Usa PUT para actualizar.' });
+    if (responderErrorBD(res, err)) return;
     console.error('[POST /ficha-medica]', err.message);
     res.status(500).json({ error: 'Error al crear ficha médica' });
   }
@@ -81,6 +84,7 @@ router.put('/:id_alumno', verificarToken, soloAdmin, async (req, res) => {
     );
     res.json(r.rows[0]);
   } catch (err) {
+    if (responderErrorBD(res, err)) return;
     console.error('[PUT /ficha-medica/:id_alumno]', err.message);
     res.status(500).json({ error: 'Error al guardar ficha médica' });
   }

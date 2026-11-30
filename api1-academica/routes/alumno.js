@@ -1,6 +1,7 @@
 const express = require('express');
 const router  = express.Router();
 const pool    = require('../db/connection');
+const { responderErrorBD } = require('../lib/errores');
 const { verificarToken, soloAdmin, adminOProfesor } = require('../middleware/auth');
 const { registrarOperacion } = require('./bitacora');
 const { validarPersona } = require('../lib/validaciones');
@@ -49,6 +50,7 @@ router.get('/', verificarToken, adminOProfesor, async (req, res) => {
     const result = await pool.query(query, params);
     res.json(result.rows);
   } catch (err) {
+    if (responderErrorBD(res, err)) return;
     console.error('[GET /alumnos]', err.message);
     res.status(500).json({ error: 'Error al obtener alumnos' });
   }
@@ -82,6 +84,7 @@ router.get('/:id', verificarToken, adminOProfesor, async (req, res) => {
     }
     res.json(result.rows[0]);
   } catch (err) {
+    if (responderErrorBD(res, err)) return;
     console.error('[GET /alumnos/:id]', err.message);
     res.status(500).json({ error: 'Error al obtener alumno' });
   }
@@ -124,6 +127,7 @@ router.post('/', verificarToken, soloAdmin, async (req, res) => {
     if (err.code === '23505') {
       return res.status(409).json({ error: 'Ya existe un alumno con ese RUT' });
     }
+    if (responderErrorBD(res, err)) return;
     console.error('[POST /alumnos]', err.message);
     res.status(500).json({ error: 'Error al crear alumno' });
   }
@@ -147,6 +151,7 @@ router.post('/importar', verificarToken, soloAdmin, async (req, res) => {
     // Mapa nombre_curso (en minúsculas) → id, para resolver el curso por nombre
     const cursosRes = await client.query('SELECT id, nombre FROM cursos WHERE activo = TRUE');
     const mapaCursos = new Map(cursosRes.rows.map(c => [c.nombre.toLowerCase().trim(), c.id]));
+    const idsCursos  = new Set(cursosRes.rows.map(c => c.id));
 
     await client.query('BEGIN');
     let importados = 0;
@@ -170,6 +175,10 @@ router.post('/importar', verificarToken, soloAdmin, async (req, res) => {
       if (cursoRaw) {
         if (/^\d+$/.test(cursoRaw)) {
           idCurso = parseInt(cursoRaw);
+          if (!idsCursos.has(idCurso)) {
+            errores.push({ fila, rut, error: `No existe un curso activo con id ${idCurso}` });
+            continue;
+          }
         } else {
           idCurso = mapaCursos.get(cursoRaw.toLowerCase()) ?? null;
           if (idCurso === null) {
@@ -179,11 +188,15 @@ router.post('/importar', verificarToken, soloAdmin, async (req, res) => {
         }
       }
 
+      if (await rutUsadoEn(client, 'apoderados', rut)) {
+        errores.push({ fila, rut, error: RUT_DE_APODERADO });
+        continue;
+      }
+      // Cada fila en su propio punto de guardado: si falla (p. ej. RUT repetido) se deshace solo esa fila.
+      // Sin esto, el primer error abortaba la transacción, fallaban todas las filas siguientes y el
+      // COMMIT final se convertía en ROLLBACK aunque la respuesta dijera que se importaron.
+      await client.query('SAVEPOINT fila');
       try {
-        if (await rutUsadoEn(client, 'apoderados', rut)) {
-          errores.push({ fila, rut, error: RUT_DE_APODERADO });
-          continue;
-        }
         await client.query(
           `INSERT INTO alumnos
              (rut, nombre, apellido_paterno, apellido_materno, email, telefono, id_curso)
@@ -192,8 +205,10 @@ router.post('/importar', verificarToken, soloAdmin, async (req, res) => {
            a.apellido_materno?.trim() || null, a.email?.trim() || null,
            a.telefono?.trim() || null, idCurso]
         );
+        await client.query('RELEASE SAVEPOINT fila');
         importados++;
       } catch (e) {
+        await client.query('ROLLBACK TO SAVEPOINT fila');
         errores.push({ fila, rut, error: e.code === '23505' ? 'RUT ya existe' : 'Error al insertar' });
       }
     }
@@ -202,6 +217,7 @@ router.post('/importar', verificarToken, soloAdmin, async (req, res) => {
     res.json({ importados, total: alumnos.length, errores });
   } catch (err) {
     await client.query('ROLLBACK');
+    if (responderErrorBD(res, err)) return;
     console.error('[POST /alumnos/importar]', err.message);
     res.status(500).json({ error: 'Error al importar alumnos' });
   } finally {
@@ -256,8 +272,35 @@ router.put('/:id', verificarToken, soloAdmin, async (req, res) => {
     if (err.code === '23505') {
       return res.status(409).json({ error: 'Ya existe un alumno con ese RUT' });
     }
+    if (responderErrorBD(res, err)) return;
     console.error('[PUT /alumnos/:id]', err.message);
     res.status(500).json({ error: 'Error al actualizar alumno' });
+  }
+});
+
+// =====================================================
+// PATCH /alumnos/:id/desactivar
+// Desactivación lógica (R.7): el alumno deja de aparecer en listas y en la asistencia,
+// pero se conserva su historial de asistencia, notas y datos. Se revierte con /reactivar.
+// Auth: JWT (Solo Admin)
+// =====================================================
+router.patch('/:id/desactivar', verificarToken, soloAdmin, async (req, res) => {
+  const { id } = req.params;
+  if (isNaN(id)) return res.status(400).json({ error: 'ID inválido' });
+
+  try {
+    const result = await pool.query(
+      'UPDATE alumnos SET activo = FALSE WHERE id = $1 RETURNING id, nombre, apellido_paterno',
+      [id]
+    );
+    if (result.rows.length === 0) return res.status(404).json({ error: 'Alumno no encontrado' });
+    const a = result.rows[0];
+    registrarOperacion(req.usuario.id, 'DESACTIVAR alumno', 'alumnos', id);
+    res.json({ mensaje: `Alumno ${a.nombre} ${a.apellido_paterno} desactivado. Su historial se conserva y se puede reactivar.` });
+  } catch (err) {
+    if (responderErrorBD(res, err)) return;
+    console.error('[PATCH /alumnos/:id/desactivar]', err.message);
+    res.status(500).json({ error: 'Error al desactivar alumno' });
   }
 });
 
@@ -279,6 +322,7 @@ router.patch('/:id/reactivar', verificarToken, soloAdmin, async (req, res) => {
     const a = result.rows[0];
     res.json({ mensaje: `Alumno ${a.nombre} ${a.apellido_paterno} reactivado correctamente` });
   } catch (err) {
+    if (responderErrorBD(res, err)) return;
     console.error('[PATCH /alumnos/:id/reactivar]', err.message);
     res.status(500).json({ error: 'Error al reactivar alumno' });
   }
@@ -352,6 +396,7 @@ router.put('/:id/consentimiento', verificarToken, soloAdmin, async (req, res) =>
     });
   } catch (err) {
     await client.query('ROLLBACK').catch(() => {});
+    if (responderErrorBD(res, err)) return;
     console.error('[PUT /alumnos/:id/consentimiento]', err.message);
     res.status(500).json({ error: 'Error al registrar el consentimiento' });
   } finally {
@@ -373,6 +418,19 @@ router.delete('/:id', verificarToken, soloAdmin, async (req, res) => {
   if (isNaN(id)) return res.status(400).json({ error: 'ID inválido' });
 
   try {
+    // Sus asistencias y notas se borrarían en CASCADE: con historial solo se permite desactivarlo
+    const hist = await pool.query(
+      `SELECT (SELECT COUNT(*) FROM asistencia_detalle WHERE id_alumno = $1)::int AS asistencias,
+              (SELECT COUNT(*) FROM calificaciones     WHERE id_alumno = $1)::int AS notas`, [id]
+    );
+    const { asistencias, notas } = hist.rows[0];
+    if (asistencias > 0 || notas > 0) {
+      return res.status(409).json({
+        error: `No se puede eliminar: tiene ${asistencias} registro(s) de asistencia y ${notas} nota(s) que se perderían. ` +
+               'Desactívalo para conservar su historial.'
+      });
+    }
+
     const result = await pool.query(
       'DELETE FROM alumnos WHERE id = $1 RETURNING id, nombre, apellido_paterno',
       [id]
@@ -385,6 +443,7 @@ router.delete('/:id', verificarToken, soloAdmin, async (req, res) => {
     registrarOperacion(req.usuario.id, 'ELIMINAR alumno', 'alumnos', id);
     res.json({ mensaje: `Alumno ${a.nombre} ${a.apellido_paterno} eliminado correctamente` });
   } catch (err) {
+    if (responderErrorBD(res, err)) return;
     console.error('[DELETE /alumnos/:id]', err.message);
     res.status(500).json({ error: 'Error al eliminar alumno' });
   }

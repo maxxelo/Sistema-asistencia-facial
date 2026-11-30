@@ -1,6 +1,7 @@
 const express = require('express');
 const router  = express.Router();
 const pool    = require('../db/connection');
+const { responderErrorBD } = require('../lib/errores');
 const { verificarToken, soloAdmin, adminOProfesor } = require('../middleware/auth');
 
 // Un profesor solo puede ser profesor jefe de UN curso activo, y debe estar activo.
@@ -47,6 +48,7 @@ router.get('/', verificarToken, adminOProfesor, async (req, res) => {
     );
     res.json(result.rows);
   } catch (err) {
+    if (responderErrorBD(res, err)) return;
     console.error('[GET /cursos]', err.message);
     res.status(500).json({ error: 'Error al obtener cursos' });
   }
@@ -87,6 +89,7 @@ router.get('/:id', verificarToken, adminOProfesor, async (req, res) => {
 
     res.json({ ...curso.rows[0], alumnos: alumnos.rows });
   } catch (err) {
+    if (responderErrorBD(res, err)) return;
     console.error('[GET /cursos/:id]', err.message);
     res.status(500).json({ error: 'Error al obtener curso' });
   }
@@ -129,6 +132,7 @@ router.post('/', verificarToken, soloAdmin, async (req, res) => {
     );
     res.status(201).json(result.rows[0]);
   } catch (err) {
+    if (responderErrorBD(res, err)) return;
     console.error('[POST /cursos]', err.message);
     res.status(500).json({ error: 'Error al crear curso' });
   }
@@ -181,6 +185,7 @@ router.put('/:id', verificarToken, soloAdmin, async (req, res) => {
     }
     res.json(result.rows[0]);
   } catch (err) {
+    if (responderErrorBD(res, err)) return;
     console.error('[PUT /cursos/:id]', err.message);
     res.status(500).json({ error: 'Error al actualizar curso' });
   }
@@ -213,8 +218,40 @@ router.patch('/:id/jefe', verificarToken, soloAdmin, async (req, res) => {
       : `Profesor jefe removido del curso ${result.rows[0].nombre}`;
     res.json({ mensaje: msg });
   } catch (err) {
+    if (responderErrorBD(res, err)) return;
     console.error('[PATCH /cursos/:id/jefe]', err.message);
     res.status(500).json({ error: 'Error al actualizar profesor jefe' });
+  }
+});
+
+// =====================================================
+// PATCH /cursos/:id/desactivar
+// Desactivación lógica: el curso y sus horarios dejan de usarse, pero se conserva
+// su historial de asistencia. Requiere que no tenga alumnos activos.
+// Auth: JWT (Solo Admin)
+// =====================================================
+router.patch('/:id/desactivar', verificarToken, soloAdmin, async (req, res) => {
+  const { id } = req.params;
+  if (isNaN(id)) return res.status(400).json({ error: 'ID inválido' });
+
+  try {
+    const chk = await pool.query(
+      'SELECT COUNT(*)::int AS total FROM alumnos WHERE id_curso = $1 AND activo = TRUE', [id]
+    );
+    if (chk.rows[0].total > 0) {
+      return res.status(409).json({
+        error: `No se puede desactivar: el curso tiene ${chk.rows[0].total} alumno(s) activo(s). Reasígnalos o desactívalos primero.`
+      });
+    }
+    const result = await pool.query(
+      'UPDATE cursos SET activo = FALSE WHERE id = $1 RETURNING id, nombre', [id]
+    );
+    if (result.rows.length === 0) return res.status(404).json({ error: 'Curso no encontrado' });
+    res.json({ mensaje: `Curso ${result.rows[0].nombre} desactivado. Su historial se conserva y se puede reactivar.` });
+  } catch (err) {
+    if (responderErrorBD(res, err)) return;
+    console.error('[PATCH /cursos/:id/desactivar]', err.message);
+    res.status(500).json({ error: 'Error al desactivar curso' });
   }
 });
 
@@ -235,6 +272,7 @@ router.patch('/:id/reactivar', verificarToken, soloAdmin, async (req, res) => {
     if (result.rows.length === 0) return res.status(404).json({ error: 'Curso no encontrado' });
     res.json({ mensaje: `Curso ${result.rows[0].nombre} reactivado correctamente` });
   } catch (err) {
+    if (responderErrorBD(res, err)) return;
     console.error('[PATCH /cursos/:id/reactivar]', err.message);
     res.status(500).json({ error: 'Error al reactivar curso' });
   }
@@ -266,6 +304,16 @@ router.delete('/:id', verificarToken, soloAdmin, async (req, res) => {
         error: `No se puede eliminar: el curso tiene ${chk.rows[0].total} alumno(s) activo(s). Reasígnalos a otro curso primero.`
       });
     }
+    // Sus horarios y asistencias se borrarían en CASCADE: con historial solo se permite desactivarlo
+    const hist = await pool.query(
+      'SELECT COUNT(*)::int AS total FROM asistencia_cabecera WHERE id_curso = $1', [id]
+    );
+    if (hist.rows[0].total > 0) {
+      return res.status(409).json({
+        error: `No se puede eliminar: el curso tiene ${hist.rows[0].total} clase(s) con asistencia registrada que se perderían. ` +
+               'Desactívalo para conservar su historial.'
+      });
+    }
 
     const result = await pool.query(
       'DELETE FROM cursos WHERE id = $1 RETURNING id, nombre',
@@ -277,6 +325,7 @@ router.delete('/:id', verificarToken, soloAdmin, async (req, res) => {
     }
     res.json({ mensaje: `Curso ${result.rows[0].nombre} eliminado correctamente` });
   } catch (err) {
+    if (responderErrorBD(res, err)) return;
     console.error('[DELETE /cursos/:id]', err.message);
     res.status(500).json({ error: 'Error al eliminar curso' });
   }

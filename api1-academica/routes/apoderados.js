@@ -1,6 +1,7 @@
 const express = require('express');
 const router  = express.Router();
 const pool    = require('../db/connection');
+const { responderErrorBD } = require('../lib/errores');
 const { verificarToken, soloAdmin, adminOProfesor } = require('../middleware/auth');
 const { validarPersona } = require('../lib/validaciones');
 const { rutUsadoEn } = require('../lib/rutCruzado');
@@ -58,10 +59,28 @@ router.get('/', verificarToken, adminOProfesor, async (req, res) => {
     );
     res.json(r.rows);
   } catch (err) {
+    if (responderErrorBD(res, err)) return;
     console.error('[GET /apoderados]', err.message);
     res.status(500).json({ error: 'Error al obtener apoderados' });
   }
 });
+
+// Alumnos cuyo consentimiento biométrico vigente lo otorgó este apoderado (opcionalmente, solo entre idsAlumnos).
+// Devuelve el mensaje de bloqueo o null.
+async function bloqueoPorConsentimiento(db, idApoderado, idsAlumnos = null) {
+  const r = await db.query(
+    `SELECT string_agg(nombre || ' ' || apellido_paterno, ', ') AS alumnos
+       FROM alumnos
+      WHERE consentimiento_id_apoderado = $1 AND consentimiento_biometrico = TRUE
+        AND ($2::int[] IS NULL OR id = ANY($2::int[]))`,
+    [idApoderado, idsAlumnos]
+  );
+  const lista = r.rows[0].alumnos;
+  return lista
+    ? `Este apoderado otorgó el consentimiento biométrico de ${lista}. Revoca ese consentimiento ` +
+      'o regístralo con otro apoderado antes de quitarlo.'
+    : null;
+}
 
 // POST /apoderados
 router.post('/', verificarToken, soloAdmin, async (req, res) => {
@@ -94,6 +113,7 @@ router.post('/', verificarToken, soloAdmin, async (req, res) => {
     await client.query('ROLLBACK');
     if (err.code === '23503') return res.status(400).json({ error: 'Uno de los alumnos seleccionados no existe' });
     if (err.code === '23505') return res.status(409).json({ error: `Ya existe un apoderado con el RUT "${rut}"` });
+    if (responderErrorBD(res, err)) return;
     console.error('[POST /apoderados]', err.message);
     res.status(500).json({ error: 'Error al crear apoderado' });
   } finally { client.release(); }
@@ -102,6 +122,7 @@ router.post('/', verificarToken, soloAdmin, async (req, res) => {
 // PUT /apoderados/:id
 router.put('/:id', verificarToken, soloAdmin, async (req, res) => {
   const { id } = req.params;
+  if (isNaN(id)) return res.status(400).json({ error: 'ID inválido' });
   const { rut, nombre, telefono, email, parentesco, direccion, activo } = req.body;
   const idsAlumnos = leerIdsAlumnos(req.body);
   const errorDatos = validarApoderado(req.body);
@@ -125,6 +146,15 @@ router.put('/:id', verificarToken, soloAdmin, async (req, res) => {
     }
     // Si viene la lista de alumnos, se sincronizan los vínculos (quita los que no estén, agrega los nuevos)
     if (idsAlumnos) {
+      const quitados = await client.query(
+        'SELECT array_agg(id_alumno) AS ids FROM alumnos_apoderados WHERE id_apoderado = $1 AND NOT (id_alumno = ANY($2::int[]))',
+        [id, idsAlumnos]
+      );
+      const bloqueo = quitados.rows[0].ids && await bloqueoPorConsentimiento(client, id, quitados.rows[0].ids);
+      if (bloqueo) {
+        await client.query('ROLLBACK');
+        return res.status(409).json({ error: bloqueo });
+      }
       await client.query(
         'DELETE FROM alumnos_apoderados WHERE id_apoderado = $1 AND NOT (id_alumno = ANY($2::int[]))',
         [id, idsAlumnos]
@@ -142,6 +172,7 @@ router.put('/:id', verificarToken, soloAdmin, async (req, res) => {
     await client.query('ROLLBACK');
     if (err.code === '23503') return res.status(400).json({ error: 'Uno de los alumnos seleccionados no existe' });
     if (err.code === '23505') return res.status(409).json({ error: 'RUT duplicado' });
+    if (responderErrorBD(res, err)) return;
     console.error('[PUT /apoderados/:id]', err.message);
     res.status(500).json({ error: 'Error al actualizar apoderado' });
   } finally { client.release(); }
@@ -160,6 +191,7 @@ router.post('/:id/vincular', verificarToken, soloAdmin, async (req, res) => {
     res.json({ mensaje: 'Apoderado vinculado al alumno' });
   } catch (err) {
     if (err.code === '23503') return res.status(400).json({ error: 'Alumno o apoderado no existe' });
+    if (responderErrorBD(res, err)) return;
     console.error('[POST /apoderados/:id/vincular]', err.message);
     res.status(500).json({ error: 'Error al vincular apoderado' });
   }
@@ -168,12 +200,16 @@ router.post('/:id/vincular', verificarToken, soloAdmin, async (req, res) => {
 // DELETE /apoderados/:id/desvincular/:id_alumno
 router.delete('/:id/desvincular/:id_alumno', verificarToken, soloAdmin, async (req, res) => {
   const { id, id_alumno } = req.params;
+  if (isNaN(id) || isNaN(id_alumno)) return res.status(400).json({ error: 'ID inválido' });
   try {
+    const bloqueo = await bloqueoPorConsentimiento(pool, id, [parseInt(id_alumno)]);
+    if (bloqueo) return res.status(409).json({ error: bloqueo });
     await pool.query(
       'DELETE FROM alumnos_apoderados WHERE id_apoderado=$1 AND id_alumno=$2', [id, id_alumno]
     );
     res.json({ mensaje: 'Apoderado desvinculado del alumno' });
   } catch (err) {
+    if (responderErrorBD(res, err)) return;
     console.error('[DELETE /apoderados/:id/desvincular/:id_alumno]', err.message);
     res.status(500).json({ error: 'Error al desvincular apoderado' });
   }
@@ -182,11 +218,15 @@ router.delete('/:id/desvincular/:id_alumno', verificarToken, soloAdmin, async (r
 // DELETE /apoderados/:id
 router.delete('/:id', verificarToken, soloAdmin, async (req, res) => {
   const { id } = req.params;
+  if (isNaN(id)) return res.status(400).json({ error: 'ID inválido' });
   try {
+    const bloqueo = await bloqueoPorConsentimiento(pool, id);
+    if (bloqueo) return res.status(409).json({ error: bloqueo });
     const r = await pool.query('DELETE FROM apoderados WHERE id=$1 RETURNING nombre', [id]);
     if (!r.rows.length) return res.status(404).json({ error: 'Apoderado no encontrado' });
     res.json({ mensaje: `Apoderado "${r.rows[0].nombre}" eliminado` });
   } catch (err) {
+    if (responderErrorBD(res, err)) return;
     console.error('[DELETE /apoderados/:id]', err.message);
     res.status(500).json({ error: 'Error al eliminar apoderado' });
   }

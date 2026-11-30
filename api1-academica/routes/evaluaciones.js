@@ -1,6 +1,7 @@
 const express = require('express');
 const router  = express.Router();
 const pool    = require('../db/connection');
+const { responderErrorBD, esFechaValida } = require('../lib/errores');
 const { verificarToken, soloAdmin, adminOProfesor } = require('../middleware/auth');
 
 // ─── EVALUACIONES ────────────────────────────────────────────────
@@ -23,27 +24,43 @@ router.get('/', verificarToken, adminOProfesor, async (req, res) => {
     );
     res.json(r.rows);
   } catch (err) {
+    if (responderErrorBD(res, err)) return;
     console.error('[GET /evaluaciones]', err.message);
     res.status(500).json({ error: 'Error al obtener evaluaciones' });
   }
 });
+
+const TIPOS_EVALUACION = ['prueba', 'trabajo', 'control', 'examen'];
+
+// Valida los campos que vienen en el body (en una edición solo los presentes). Devuelve el error o null.
+function validarEvaluacion(b) {
+  if (b.nombre !== undefined && !String(b.nombre).trim()) return 'El nombre de la evaluación no puede quedar vacío';
+  if (b.fecha !== undefined && !esFechaValida(String(b.fecha))) return 'La fecha no es válida (usa AAAA-MM-DD)';
+  if (b.tipo_evaluacion && !TIPOS_EVALUACION.includes(b.tipo_evaluacion))
+    return `El tipo de evaluación debe ser: ${TIPOS_EVALUACION.join(', ')}`;
+  if (b.porcentaje !== undefined && b.porcentaje !== null && b.porcentaje !== '') {
+    const n = Number(b.porcentaje);
+    if (isNaN(n) || n <= 0 || n > 100) return 'La ponderación debe ser un número mayor que 0 y hasta 100';
+  }
+  return null;
+}
 
 // POST /evaluaciones
 router.post('/', verificarToken, soloAdmin, async (req, res) => {
   const { nombre, fecha, id_asignatura, id_periodo, porcentaje, tipo_evaluacion } = req.body;
   if (!nombre || !fecha || !id_asignatura || !id_periodo)
     return res.status(400).json({ error: 'Campos requeridos: nombre, fecha, id_asignatura, id_periodo' });
-  const tiposValidos = ['prueba','trabajo','control','examen'];
-  if (tipo_evaluacion && !tiposValidos.includes(tipo_evaluacion))
-    return res.status(400).json({ error: `tipo_evaluacion debe ser: ${tiposValidos.join(', ')}` });
+  const invalido = validarEvaluacion(req.body);
+  if (invalido) return res.status(400).json({ error: invalido });
   try {
     const r = await pool.query(
       `INSERT INTO evaluaciones (nombre, fecha, id_asignatura, id_periodo, porcentaje, tipo_evaluacion)
        VALUES ($1,$2,$3,$4,$5,$6) RETURNING *`,
-      [nombre.trim(), fecha, id_asignatura, id_periodo, porcentaje||null, tipo_evaluacion||null]
+      [nombre.trim(), fecha, id_asignatura, id_periodo, porcentaje || null, tipo_evaluacion || null]
     );
     res.status(201).json(r.rows[0]);
   } catch (err) {
+    if (responderErrorBD(res, err)) return;
     console.error('[POST /evaluaciones]', err.message);
     res.status(500).json({ error: 'Error al crear evaluación' });
   }
@@ -52,19 +69,41 @@ router.post('/', verificarToken, soloAdmin, async (req, res) => {
 // PUT /evaluaciones/:id
 router.put('/:id', verificarToken, soloAdmin, async (req, res) => {
   const { id } = req.params;
+  if (isNaN(id)) return res.status(400).json({ error: 'ID inválido' });
   const { nombre, fecha, id_asignatura, id_periodo, porcentaje, tipo_evaluacion } = req.body;
+  const invalido = validarEvaluacion(req.body);
+  if (invalido) return res.status(400).json({ error: invalido });
   try {
+    const actual = await pool.query(
+      `SELECT e.id_asignatura, e.id_periodo,
+              (SELECT COUNT(*) FROM calificaciones c WHERE c.id_evaluacion = e.id)::int AS notas
+         FROM evaluaciones e WHERE e.id = $1`, [id]);
+    if (!actual.rows.length) return res.status(404).json({ error: 'Evaluación no encontrada' });
+    const a = actual.rows[0];
+    // Con notas ingresadas, mover la evaluación de asignatura o período desordenaría los promedios
+    const cambiaAsig = id_asignatura && parseInt(id_asignatura) !== a.id_asignatura;
+    const cambiaPer  = id_periodo && parseInt(id_periodo) !== a.id_periodo;
+    if (a.notas > 0 && (cambiaAsig || cambiaPer)) {
+      return res.status(409).json({
+        error: `Esta evaluación ya tiene ${a.notas} nota(s): no se puede cambiar de asignatura ni de período. Crea una evaluación nueva.`
+      });
+    }
     const r = await pool.query(
       `UPDATE evaluaciones SET
          nombre=COALESCE($1,nombre), fecha=COALESCE($2,fecha),
          id_asignatura=COALESCE($3,id_asignatura), id_periodo=COALESCE($4,id_periodo),
          porcentaje=COALESCE($5,porcentaje), tipo_evaluacion=COALESCE($6,tipo_evaluacion)
        WHERE id=$7 RETURNING *`,
-      [nombre,fecha,id_asignatura,id_periodo,porcentaje,tipo_evaluacion,id]
+      [nombre ? String(nombre).trim() : null, fecha || null, id_asignatura || null, id_periodo || null,
+       porcentaje === '' ? null : (porcentaje ?? null), tipo_evaluacion || null, id]
     );
-    if (!r.rows.length) return res.status(404).json({ error: 'Evaluación no encontrada' });
+    // Si cambió la ponderación, los promedios de esa asignatura y período se recalculan
+    if (porcentaje !== undefined && a.notas > 0) {
+      await recalcularPromedios(pool, a.id_asignatura, a.id_periodo);
+    }
     res.json(r.rows[0]);
   } catch (err) {
+    if (responderErrorBD(res, err)) return;
     console.error('[PUT /evaluaciones/:id]', err.message);
     res.status(500).json({ error: 'Error al actualizar evaluación' });
   }
@@ -73,6 +112,7 @@ router.put('/:id', verificarToken, soloAdmin, async (req, res) => {
 // DELETE /evaluaciones/:id
 router.delete('/:id', verificarToken, soloAdmin, async (req, res) => {
   const { id } = req.params;
+  if (isNaN(id)) return res.status(400).json({ error: 'ID inválido' });
   try {
     const chk = await pool.query('SELECT COUNT(*) FROM calificaciones WHERE id_evaluacion=$1', [id]);
     if (parseInt(chk.rows[0].count) > 0)
@@ -81,28 +121,81 @@ router.delete('/:id', verificarToken, soloAdmin, async (req, res) => {
     if (!r.rows.length) return res.status(404).json({ error: 'Evaluación no encontrada' });
     res.json({ mensaje: `Evaluación "${r.rows[0].nombre}" eliminada` });
   } catch (err) {
+    if (responderErrorBD(res, err)) return;
     console.error('[DELETE /evaluaciones/:id]', err.message);
     res.status(500).json({ error: 'Error al eliminar evaluación' });
   }
 });
 
+// ─── PROMEDIOS ───────────────────────────────────────────────────
+// Promedio de un alumno en una asignatura y período: ponderado por el porcentaje de cada evaluación
+// cuando todas sus evaluaciones con nota lo tienen; si alguna no lo tiene, promedio simple.
+// Si el alumno ya no tiene notas, se borra su promedio (no queda un promedio vacío).
+async function recalcularPromedio(db, idAlumno, idAsignatura, idPeriodo) {
+  const r = await db.query(
+    `INSERT INTO promedios (id_alumno, id_asignatura, id_periodo, promedio)
+     SELECT $1, $2, $3,
+            ROUND(CASE WHEN COUNT(*) = COUNT(e.porcentaje) AND SUM(e.porcentaje) > 0
+                       THEN SUM(c.nota * e.porcentaje::numeric) / SUM(e.porcentaje::numeric)
+                       ELSE AVG(c.nota) END, 1)
+     FROM calificaciones c
+     JOIN evaluaciones e ON c.id_evaluacion = e.id
+     WHERE c.id_alumno = $1 AND e.id_asignatura = $2 AND e.id_periodo = $3
+     HAVING COUNT(*) > 0
+     ON CONFLICT (id_alumno, id_asignatura, id_periodo)
+     DO UPDATE SET promedio = EXCLUDED.promedio, updated_at = CURRENT_TIMESTAMP
+     RETURNING id`,
+    [idAlumno, idAsignatura, idPeriodo]
+  );
+  if (!r.rows.length) {
+    await db.query('DELETE FROM promedios WHERE id_alumno = $1 AND id_asignatura = $2 AND id_periodo = $3',
+      [idAlumno, idAsignatura, idPeriodo]);
+  }
+}
+
+async function recalcularPromedios(db, idAsignatura, idPeriodo) {
+  const alumnos = await db.query(
+    `SELECT DISTINCT c.id_alumno FROM calificaciones c JOIN evaluaciones e ON e.id = c.id_evaluacion
+      WHERE e.id_asignatura = $1 AND e.id_periodo = $2`, [idAsignatura, idPeriodo]);
+  for (const { id_alumno } of alumnos.rows) await recalcularPromedio(db, id_alumno, idAsignatura, idPeriodo);
+}
+
 // ─── CALIFICACIONES ──────────────────────────────────────────────
 
-// GET /evaluaciones/:id/calificaciones  — notas de todos los alumnos para una evaluación
+// GET /evaluaciones/:id/calificaciones?id_curso=N  — notas de los alumnos de un curso para una evaluación.
+// Una asignatura puede dictarse en varios cursos: la respuesta trae la lista de cursos posibles
+// (para un profesor, solo los cursos donde él la dicta) y los alumnos del curso pedido o del primero.
 router.get('/:id/calificaciones', verificarToken, adminOProfesor, async (req, res) => {
   const { id } = req.params;
+  if (isNaN(id)) return res.status(400).json({ error: 'ID inválido' });
+  const esProfesor = req.usuario.tipo_persona !== 'admin';
   try {
-    // Alumnos del curso al que corresponde esta evaluación (via asignatura y horarios)
     const evalRes = await pool.query(
-      `SELECT e.*, asig.nombre AS asignatura, c.id AS id_curso, c.nombre AS curso
-       FROM evaluaciones e
-       JOIN asignaturas asig ON e.id_asignatura = asig.id
-       LEFT JOIN horarios h ON h.id_asignatura = e.id_asignatura
-       LEFT JOIN cursos c ON h.id_curso = c.id
-       WHERE e.id = $1 LIMIT 1`, [id]
+      `SELECT e.*, asig.nombre AS asignatura
+       FROM evaluaciones e JOIN asignaturas asig ON e.id_asignatura = asig.id
+       WHERE e.id = $1`, [id]
     );
     if (!evalRes.rows.length) return res.status(404).json({ error: 'Evaluación no encontrada' });
     const ev = evalRes.rows[0];
+
+    const cursosRes = await pool.query(
+      `SELECT DISTINCT c.id, c.nombre
+         FROM horarios h JOIN cursos c ON c.id = h.id_curso AND c.activo = TRUE
+        WHERE h.id_asignatura = $1 AND ($2::int IS NULL OR h.id_profesor = $2)
+        ORDER BY c.nombre`,
+      [ev.id_asignatura, esProfesor ? req.usuario.id_profesor : null]
+    );
+    const cursos = cursosRes.rows;
+    if (!cursos.length) {
+      return res.json({ evaluacion: { ...ev, id_curso: null, curso: null }, cursos: [], calificaciones: [] });
+    }
+    const pedido = req.query.id_curso ? parseInt(req.query.id_curso) : null;
+    const curso = pedido ? cursos.find(c => c.id === pedido) : cursos[0];
+    if (!curso) {
+      return res.status(esProfesor ? 403 : 400).json({
+        error: esProfesor ? 'No dictas esta asignatura en ese curso' : 'Esta asignatura no se dicta en ese curso'
+      });
+    }
 
     const r = await pool.query(
       `SELECT a.id AS id_alumno, a.rut, a.nombre, a.apellido_paterno, a.apellido_materno,
@@ -110,10 +203,11 @@ router.get('/:id/calificaciones', verificarToken, adminOProfesor, async (req, re
        FROM alumnos a
        LEFT JOIN calificaciones cal ON cal.id_alumno = a.id AND cal.id_evaluacion = $1
        WHERE a.id_curso = $2 AND a.activo = TRUE
-       ORDER BY a.apellido_paterno, a.nombre`, [id, ev.id_curso]
+       ORDER BY a.apellido_paterno, a.nombre`, [id, curso.id]
     );
-    res.json({ evaluacion: ev, calificaciones: r.rows });
+    res.json({ evaluacion: { ...ev, id_curso: curso.id, curso: curso.nombre }, cursos, calificaciones: r.rows });
   } catch (err) {
+    if (responderErrorBD(res, err)) return;
     console.error('[GET /evaluaciones/:id/calificaciones]', err.message);
     res.status(500).json({ error: 'Error al obtener calificaciones' });
   }
@@ -154,6 +248,7 @@ router.post('/:id/calificaciones', verificarToken, adminOProfesor, async (req, r
       }
     }
   } catch (err) {
+    if (responderErrorBD(res, err)) return;
     console.error('[POST calificaciones - permisos]', err.message);
     return res.status(500).json({ error: 'Error al validar las calificaciones' });
   }
@@ -181,30 +276,20 @@ router.post('/:id/calificaciones', verificarToken, adminOProfesor, async (req, r
         guardadas++;
       }
     }
-    // Recalcular promedios de los alumnos afectados
+    // Recalcular promedios de los alumnos afectados (ponderados por el porcentaje de cada evaluación)
     const evalRes = await client.query(
       'SELECT id_asignatura, id_periodo FROM evaluaciones WHERE id=$1', [id]
     );
     if (evalRes.rows.length) {
       const { id_asignatura, id_periodo } = evalRes.rows[0];
       const ids = calificaciones.map(c => c.id_alumno).filter(Boolean);
-      for (const id_alumno of ids) {
-        await client.query(
-          `INSERT INTO promedios (id_alumno, id_asignatura, id_periodo, promedio)
-           SELECT $1, $2, $3, ROUND(AVG(c.nota)::numeric, 1)
-           FROM calificaciones c
-           JOIN evaluaciones e ON c.id_evaluacion = e.id
-           WHERE c.id_alumno=$1 AND e.id_asignatura=$2 AND e.id_periodo=$3
-           ON CONFLICT (id_alumno, id_asignatura, id_periodo)
-           DO UPDATE SET promedio = EXCLUDED.promedio, updated_at = CURRENT_TIMESTAMP`,
-          [id_alumno, id_asignatura, id_periodo]
-        );
-      }
+      for (const id_alumno of ids) await recalcularPromedio(client, id_alumno, id_asignatura, id_periodo);
     }
     await client.query('COMMIT');
     res.json({ mensaje: `${guardadas} nota(s) guardadas correctamente` });
   } catch (err) {
     await client.query('ROLLBACK');
+    if (responderErrorBD(res, err)) return;
     console.error('[POST /evaluaciones/:id/calificaciones]', err.message);
     res.status(500).json({ error: 'Error al guardar calificaciones' });
   } finally {
@@ -237,6 +322,7 @@ router.get('/alumno/:id', verificarToken, adminOProfesor, async (req, res) => {
     );
     res.json({ calificaciones: r.rows, promedios: prom.rows });
   } catch (err) {
+    if (responderErrorBD(res, err)) return;
     console.error('[GET /evaluaciones/alumno/:id]', err.message);
     res.status(500).json({ error: 'Error al obtener notas del alumno' });
   }

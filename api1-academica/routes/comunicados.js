@@ -1,6 +1,7 @@
 const express = require('express');
 const router  = express.Router();
 const pool    = require('../db/connection');
+const { responderErrorBD } = require('../lib/errores');
 const { verificarToken, soloAdmin, adminOProfesor } = require('../middleware/auth');
 
 // GET /comunicados  — todos los comunicados, los más recientes primero
@@ -15,6 +16,7 @@ router.get('/', verificarToken, adminOProfesor, async (req, res) => {
     );
     res.json(r.rows);
   } catch (err) {
+    if (responderErrorBD(res, err)) return;
     console.error('[GET /comunicados]', err.message);
     res.status(500).json({ error: 'Error al obtener comunicados' });
   }
@@ -32,6 +34,7 @@ router.post('/', verificarToken, soloAdmin, async (req, res) => {
     );
     res.status(201).json(r.rows[0]);
   } catch (err) {
+    if (responderErrorBD(res, err)) return;
     console.error('[POST /comunicados]', err.message);
     res.status(500).json({ error: 'Error al crear comunicado' });
   }
@@ -50,6 +53,7 @@ router.put('/:id', verificarToken, soloAdmin, async (req, res) => {
     if (!r.rows.length) return res.status(404).json({ error: 'Comunicado no encontrado' });
     res.json(r.rows[0]);
   } catch (err) {
+    if (responderErrorBD(res, err)) return;
     console.error('[PUT /comunicados/:id]', err.message);
     res.status(500).json({ error: 'Error al actualizar comunicado' });
   }
@@ -63,6 +67,7 @@ router.delete('/:id', verificarToken, soloAdmin, async (req, res) => {
     if (!r.rows.length) return res.status(404).json({ error: 'Comunicado no encontrado' });
     res.json({ mensaje: `Comunicado eliminado` });
   } catch (err) {
+    if (responderErrorBD(res, err)) return;
     console.error('[DELETE /comunicados/:id]', err.message);
     res.status(500).json({ error: 'Error al eliminar comunicado' });
   }

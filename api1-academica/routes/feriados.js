@@ -1,6 +1,7 @@
 const express = require('express');
 const router  = express.Router();
 const pool    = require('../db/connection');
+const { responderErrorBD } = require('../lib/errores');
 const { verificarToken, soloAdmin, adminOProfesor } = require('../middleware/auth');
 
 const TIPOS_VALIDOS = ['nacional', 'institucional', 'vacaciones'];
@@ -23,6 +24,7 @@ router.get('/', verificarToken, adminOProfesor, async (req, res) => {
     );
     res.json(r.rows);
   } catch (err) {
+    if (responderErrorBD(res, err)) return;
     console.error('[GET /feriados]', err.message);
     res.status(500).json({ error: 'Error al obtener feriados' });
   }
@@ -47,6 +49,7 @@ router.post('/', verificarToken, soloAdmin, async (req, res) => {
   } catch (err) {
     if (err.code === '23505')
       return res.status(409).json({ error: 'Ya existe un feriado registrado en esa fecha' });
+    if (responderErrorBD(res, err)) return;
     console.error('[POST /feriados]', err.message);
     res.status(500).json({ error: 'Error al crear feriado' });
   }
@@ -76,6 +79,7 @@ router.post('/rango', verificarToken, soloAdmin, async (req, res) => {
     );
     res.status(201).json({ mensaje: `${r.rows.length} día(s) agregados`, dias: r.rows });
   } catch (err) {
+    if (responderErrorBD(res, err)) return;
     console.error('[POST /feriados/rango]', err.message);
     res.status(500).json({ error: 'Error al crear rango de feriados' });
   }
@@ -92,6 +96,7 @@ router.delete('/:id', verificarToken, soloAdmin, async (req, res) => {
     if (!r.rows.length) return res.status(404).json({ error: 'Feriado no encontrado' });
     res.json({ mensaje: `Feriado "${r.rows[0].descripcion}" eliminado` });
   } catch (err) {
+    if (responderErrorBD(res, err)) return;
     console.error('[DELETE /feriados/:id]', err.message);
     res.status(500).json({ error: 'Error al eliminar feriado' });
   }

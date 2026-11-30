@@ -1,6 +1,7 @@
 const express = require('express');
 const router  = express.Router();
 const pool    = require('../db/connection');
+const { responderErrorBD } = require('../lib/errores');
 const { verificarToken, soloAdmin, adminOProfesor } = require('../middleware/auth');
 
 // =====================================================
@@ -17,6 +18,7 @@ router.get('/', verificarToken, adminOProfesor, async (req, res) => {
     );
     res.json(result.rows);
   } catch (err) {
+    if (responderErrorBD(res, err)) return;
     console.error('[GET /asignaturas]', err.message);
     res.status(500).json({ error: 'Error al obtener asignaturas' });
   }
@@ -49,6 +51,7 @@ router.post('/', verificarToken, soloAdmin, async (req, res) => {
     if (err.code === '23505') {
       return res.status(409).json({ error: `Ya existe una asignatura con el código "${req.body.codigo}"` });
     }
+    if (responderErrorBD(res, err)) return;
     console.error('[POST /asignaturas]', err.message);
     res.status(500).json({ error: 'Error al crear asignatura' });
   }
@@ -85,6 +88,7 @@ router.put('/:id', verificarToken, soloAdmin, async (req, res) => {
     if (err.code === '23505') {
       return res.status(409).json({ error: 'Ya existe una asignatura con ese código' });
     }
+    if (responderErrorBD(res, err)) return;
     console.error('[PUT /asignaturas/:id]', err.message);
     res.status(500).json({ error: 'Error al actualizar asignatura' });
   }
@@ -109,6 +113,18 @@ router.delete('/:id', verificarToken, soloAdmin, async (req, res) => {
         error: `No se puede eliminar: tiene ${chk.rows[0].total} horario(s) asignado(s). Elimina esos horarios primero.`
       });
     }
+    // Sus evaluaciones y notas se borrarían en CASCADE
+    const notas = await pool.query(
+      `SELECT COUNT(DISTINCT e.id)::int AS evaluaciones, COUNT(c.id)::int AS notas
+         FROM evaluaciones e LEFT JOIN calificaciones c ON c.id_evaluacion = e.id
+        WHERE e.id_asignatura = $1`, [id]
+    );
+    if (notas.rows[0].evaluaciones > 0) {
+      return res.status(409).json({
+        error: `No se puede eliminar: tiene ${notas.rows[0].evaluaciones} evaluación(es) con ${notas.rows[0].notas} nota(s) que se perderían. ` +
+               'Desactívala en vez de eliminarla.'
+      });
+    }
 
     const result = await pool.query(
       'DELETE FROM asignaturas WHERE id = $1 RETURNING id, nombre', [id]
@@ -116,6 +132,7 @@ router.delete('/:id', verificarToken, soloAdmin, async (req, res) => {
     if (!result.rows.length) return res.status(404).json({ error: 'Asignatura no encontrada' });
     res.json({ mensaje: `Asignatura "${result.rows[0].nombre}" eliminada correctamente` });
   } catch (err) {
+    if (responderErrorBD(res, err)) return;
     console.error('[DELETE /asignaturas/:id]', err.message);
     res.status(500).json({ error: 'Error al eliminar asignatura' });
   }

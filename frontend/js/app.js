@@ -864,6 +864,7 @@ async function cargarTablaAlumnos() {
                     title="${a.tiene_rostro ? 'Rostro registrado: clic para gestionar' : 'Registrar rostro'}">
                     ${a.tiene_rostro ? '<i class="im im-ok" aria-hidden="true"></i>' : '<i class="im im-camara" aria-hidden="true"></i>'}</button>
                   <button class="btn-sm btn-edit"   onclick="editarAlumno(${a.id})" title="Editar"><i class="bi bi-pencil-fill"></i></button>
+                  <button class="btn-sm btn-secondary" onclick="desactivarRegistro('alumno',${a.id},${_arg(a.nombre + ' ' + a.apellido_paterno)})" title="Desactivar (conserva su historial)"><i class="bi bi-pause-circle-fill"></i></button>
                   <button class="btn-sm btn-delete" onclick="eliminarAlumno(${a.id},${_arg(a.nombre)})" title="Eliminar"><i class="bi bi-trash3-fill"></i></button>`
             : '<span style="color:#bbb">Solo lectura</span>'}
         </td>`
@@ -872,6 +873,37 @@ async function cargarTablaAlumnos() {
   } catch (err) {
     tbody.innerHTML = `<tr><td colspan="6" class="mensaje-err">Error: ${err.message}</td></tr>`
   }
+}
+
+// Desactivación lógica: el registro deja de usarse pero conserva su historial y se puede reactivar
+const _DESACTIVAR = {
+  alumno:     { pregunta: n => `¿Desactivar al alumno ${n}?\n\nDejará de aparecer en las listas y en la asistencia, pero se conservan sus asistencias, notas y datos. Puedes reactivarlo cuando quieras.`,
+                hacer: id => apiPatch(`${API1}/alumnos/${id}/desactivar`, {}),    msg: 'msg-alumnos',     recargar: () => cargarTablaAlumnos() },
+  curso:      { pregunta: n => `¿Desactivar el curso ${n}?\n\nSus clases dejarán de dictarse, pero se conserva su historial de asistencia. Debe estar sin alumnos activos.`,
+                hacer: id => apiPatch(`${API1}/cursos/${id}/desactivar`, {}),     msg: 'msg-cursos',      recargar: () => cargarTablaCursos() },
+  profesor:   { pregunta: n => `¿Desactivar al profesor ${n}?\n\nSe bloqueará también su cuenta de acceso. Antes debe quedar sin clases asignadas y sin jefatura de curso.`,
+                hacer: id => apiPatch(`${API1}/profesores/${id}/desactivar`, {}), msg: 'msg-profesores',  recargar: () => cargarTablaProfesores() },
+  asignatura: { pregunta: n => `¿Desactivar la asignatura "${n}"?\n\nNo se podrá usar en horarios nuevos, pero se conservan sus evaluaciones y notas.`,
+                hacer: id => apiPut(`${API1}/asignaturas/${id}`, { activo: false }), msg: 'msg-asignaturas', recargar: () => cargarTablaAsignaturas() }
+}
+
+async function desactivarRegistro(tipo, id, nombre) {
+  const t = _DESACTIVAR[tipo]
+  if (!await sicafConfirmar(t.pregunta(nombre))) return
+  const { ok, data } = await t.hacer(id)
+  document.getElementById(t.msg).innerHTML =
+    ok ? `<span class="mensaje-ok">${_escHtml(data.mensaje || 'Desactivado correctamente')}</span>`
+       : `<span class="mensaje-err">${_escHtml(data.error)}</span>`
+  t.recargar()
+}
+
+async function reactivarAsignatura(id, nombre) {
+  if (!await sicafConfirmar(`¿Reactivar la asignatura "${nombre}"?`)) return
+  const { ok, data } = await apiPut(`${API1}/asignaturas/${id}`, { activo: true })
+  document.getElementById('msg-asignaturas').innerHTML =
+    ok ? `<span class="mensaje-ok">Asignatura "${_escHtml(nombre)}" reactivada</span>`
+       : `<span class="mensaje-err">${_escHtml(data.error)}</span>`
+  cargarTablaAsignaturas()
 }
 
 async function reactivarAlumno(id, nombre) {
@@ -1016,7 +1048,7 @@ async function editarAlumno(id) {
 }
 
 async function eliminarAlumno(id, nombre) {
-  if (!await sicafConfirmar(`¿Eliminar permanentemente al alumno ${nombre}?\n\nEsta acción borrará también su rostro registrado y sus asistencias. No se puede deshacer.`)) return
+  if (!await sicafConfirmar(`¿Eliminar permanentemente al alumno ${nombre}?\n\nSolo es posible si no tiene asistencias ni notas registradas; si las tiene, desactívalo para conservar su historial. No se puede deshacer.`)) return
   const { ok, data } = await apiDelete(`${API1}/alumnos/${id}`)
   document.getElementById('msg-alumnos').innerHTML =
     ok ? `<span class="mensaje-ok">${data.mensaje}</span>`
@@ -1060,6 +1092,7 @@ async function cargarTablaCursos() {
                <button class="btn-sm btn-delete"  onclick="eliminarCurso(${c.id},${_arg(c.nombre)})" title="Eliminar"><i class="bi bi-trash3-fill"></i></button>`
             : `<button class="btn-sm btn-face"   onclick="verAlumnosCurso(${c.id},${_arg(c.nombre)})" title="Ver alumnos"><i class="bi bi-people-fill"></i> ${c.total_alumnos}</button>
                <button class="btn-sm btn-edit"   onclick="editarCurso(${c.id})" title="Editar"><i class="bi bi-pencil-fill"></i></button>
+               <button class="btn-sm btn-secondary" onclick="desactivarRegistro('curso',${c.id},${_arg(c.nombre)})" title="Desactivar (conserva su historial)"><i class="bi bi-pause-circle-fill"></i></button>
                <button class="btn-sm btn-delete" onclick="eliminarCurso(${c.id},${_arg(c.nombre)})" title="Eliminar"><i class="bi bi-trash3-fill"></i></button>`}
         </td>`
       tbody.appendChild(tr)
@@ -1272,6 +1305,7 @@ async function cargarTablaProfesores() {
             ? `<button class="btn-sm btn-primary" onclick="reactivarProfesor(${p.id},${_arg(p.nombre)})"><i class="bi bi-arrow-clockwise"></i> Reactivar</button>
                <button class="btn-sm btn-delete"  onclick="eliminarProfesor(${p.id},${_arg(p.nombre)})" title="Eliminar"><i class="bi bi-trash3-fill"></i></button>`
             : `<button class="btn-sm btn-edit"   onclick="editarProfesor(${p.id})" title="Editar"><i class="bi bi-pencil-fill"></i></button>
+               <button class="btn-sm btn-secondary" onclick="desactivarRegistro('profesor',${p.id},${_arg(p.nombre + ' ' + p.apellido_paterno)})" title="Desactivar (conserva su historial)"><i class="bi bi-pause-circle-fill"></i></button>
                <button class="btn-sm btn-delete" onclick="eliminarProfesor(${p.id},${_arg(p.nombre)})" title="Eliminar"><i class="bi bi-trash3-fill"></i></button>`}
         </td>`
       tbody.appendChild(tr)
@@ -2037,6 +2071,9 @@ async function cargarTablaAsignaturas() {
         <td>${a.activo ? '<i class="im im-ok" aria-hidden="true"></i> Activa' : '<i class="im im-punto" aria-hidden="true"></i> Inactiva'}</td>
         <td>
           <button class="btn-sm btn-edit"   onclick="editarAsignatura(${a.id})" title="Editar"><i class="bi bi-pencil-fill"></i></button>
+          ${a.activo
+            ? `<button class="btn-sm btn-secondary" onclick="desactivarRegistro('asignatura',${a.id},${_arg(a.nombre)})" title="Desactivar (conserva sus notas)"><i class="bi bi-pause-circle-fill"></i></button>`
+            : `<button class="btn-sm btn-primary" onclick="reactivarAsignatura(${a.id},${_arg(a.nombre)})"><i class="bi bi-arrow-clockwise"></i> Reactivar</button>`}
           <button class="btn-sm btn-delete" onclick="eliminarAsignatura(${a.id},${_arg(a.nombre)})" title="Eliminar"><i class="bi bi-trash3-fill"></i></button>
         </td>`
       tbody.appendChild(tr)
@@ -2053,7 +2090,7 @@ async function editarAsignatura(id) {
 }
 
 async function eliminarAsignatura(id, nombre) {
-  if (!await sicafConfirmar(`¿Eliminar la asignatura "${nombre}"?\n\nSe eliminarán también sus horarios y TODOS los registros de asistencia asociados. (No se puede deshacer)`)) return
+  if (!await sicafConfirmar(`¿Eliminar la asignatura "${nombre}"?\n\nSolo es posible si no tiene horarios ni evaluaciones; si los tiene, desactívala para conservar su historial. (No se puede deshacer)`)) return
   const { ok, data } = await apiDelete(`${API1}/asignaturas/${id}`)
   document.getElementById('msg-asignaturas').innerHTML =
     ok ? `<span class="mensaje-ok">${data.mensaje}</span>`
@@ -3897,19 +3934,35 @@ async function prepararSelectorEvaluaciones() {
   }
 }
 
+let _calEvaluacion = null   // evaluación cuyo selector de curso está en pantalla
+
 async function cargarCalificaciones() {
   const idEval = document.getElementById('cal-id-evaluacion')?.value
   const el     = document.getElementById('resultado-calificaciones')
-  if (!idEval) { el.innerHTML=''; return }
+  if (!idEval) { el.innerHTML=''; _calEvaluacion = null; return }
+  // El curso elegido solo vale para la misma evaluación (al cambiarla se parte por su primer curso)
+  const idCurso = _calEvaluacion === idEval ? document.getElementById('cal-id-curso')?.value : ''
   el.innerHTML = '<p style="color:gray;font-size:.88em"><i class="im im-espera" aria-hidden="true"></i> Cargando alumnos...</p>'
   try {
-    const data = await apiGet(`${API1}/evaluaciones/${idEval}/calificaciones`)
-    if (!data.calificaciones?.length) {
-      el.innerHTML = sicafVacio({ icono: 'alumnos', titulo: 'Curso sin alumnos', texto: 'El curso de esta evaluación no tiene alumnos.', compacto: true }); return
+    const data = await apiGet(`${API1}/evaluaciones/${idEval}/calificaciones${idCurso ? `?id_curso=${idCurso}` : ''}`)
+    _calEvaluacion = idEval
+    if (!data.cursos?.length) {
+      el.innerHTML = sicafVacio({ icono: 'cursos', titulo: 'Sin cursos para esta evaluación',
+        texto: rolUsuario === 'admin' ? 'La asignatura no tiene horarios en ningún curso activo.' : 'No dictas esta asignatura en ningún curso activo.',
+        compacto: true }); return
     }
     const ev = data.evaluacion
-    let html = `<div style="background:#f0f9ff;border:1px solid #bae6fd;border-radius:7px;padding:10px 14px;margin-bottom:12px;font-size:.85em;color:#0369a1">
-      <i class="im im-portapapeles" aria-hidden="true"></i> <strong>${ev.asignatura}</strong> — ${ev.nombre} (${ev.tipo_evaluacion||'—'})
+    const selectorCurso = data.cursos.length > 1
+      ? `<label style="display:flex;gap:8px;align-items:center;margin-bottom:10px;font-size:.88em">Curso
+           <select id="cal-id-curso" onchange="cargarCalificaciones()" style="max-width:200px">
+             ${data.cursos.map(c => `<option value="${c.id}"${c.id === ev.id_curso ? ' selected' : ''}>${_escHtml(c.nombre)}</option>`).join('')}
+           </select></label>`
+      : ''
+    if (!data.calificaciones?.length) {
+      el.innerHTML = selectorCurso + sicafVacio({ icono: 'alumnos', titulo: 'Curso sin alumnos', texto: `El curso ${_escHtml(ev.curso || '')} no tiene alumnos activos.`, compacto: true }); return
+    }
+    let html = selectorCurso + `<div style="background:#f0f9ff;border:1px solid #bae6fd;border-radius:7px;padding:10px 14px;margin-bottom:12px;font-size:.85em;color:#0369a1">
+      <i class="im im-portapapeles" aria-hidden="true"></i> <strong>${ev.asignatura}</strong> · ${_escHtml(ev.curso || '')} — ${ev.nombre} (${ev.tipo_evaluacion||'—'})
       ${ev.porcentaje?` — Ponderación: ${ev.porcentaje}%`:''} — ${fechaDia(ev.fecha)}
     </div>
     <div style="max-height:420px;overflow-y:auto;border-radius:6px;border:1px solid #e5e7eb;margin-bottom:12px">
@@ -4027,7 +4080,7 @@ async function abrirModalNotas(tipo, d = null) {
       <div class="form-group"><label>Período *</label>
         <select id="fn-id_periodo"><option value="">— Selecciona —</option>${opsPeriodos}</select></div>
       <div class="form-group"><label>Ponderación % <small style="color:#888">Opcional (0–100)</small></label>
-        <input type="number" id="fn-porcentaje" value="${v('porcentaje')}" min="0" max="100" placeholder="20" /></div>`
+        <input type="number" id="fn-porcentaje" value="${v('porcentaje')}" min="1" max="100" placeholder="20" /></div>`
   }
 
   box.innerHTML = `

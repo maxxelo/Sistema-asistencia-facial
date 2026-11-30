@@ -1,6 +1,7 @@
 const express = require('express');
 const router  = express.Router();
 const pool    = require('../db/connection');
+const { responderErrorBD } = require('../lib/errores');
 const { verificarToken, soloAdmin, adminOProfesor } = require('../middleware/auth');
 
 const DIAS_VALIDOS = { 1:'Lunes', 2:'Martes', 3:'Miércoles', 4:'Jueves', 5:'Viernes', 6:'Sábado', 7:'Domingo' };
@@ -143,6 +144,7 @@ router.get('/', verificarToken, adminOProfesor, async (req, res) => {
     );
     res.json(result.rows);
   } catch (err) {
+    if (responderErrorBD(res, err)) return;
     console.error('[GET /horarios]', err.message);
     res.status(500).json({ error: 'Error al obtener horarios' });
   }
@@ -201,6 +203,7 @@ router.post('/', verificarToken, soloAdmin, async (req, res) => {
         error: 'Ya existe un horario para ese curso, asignatura, día y hora de inicio'
       });
     }
+    if (responderErrorBD(res, err)) return;
     console.error('[POST /horarios]', err.message);
     res.status(500).json({ error: 'Error al crear horario' });
   } finally { client.release(); }
@@ -228,6 +231,22 @@ router.put('/:id', verificarToken, soloAdmin, async (req, res) => {
       return res.status(404).json({ error: 'Horario no encontrado' });
     }
     const a = actual.rows[0];
+
+    // La asistencia ya registrada pertenece a ese curso y asignatura: cambiarlos dejaría el historial
+    // apuntando a otra clase. Profesor, día, hora y sala sí se pueden corregir.
+    const cambiaCurso = b.id_curso && parseInt(b.id_curso) !== a.id_curso;
+    const cambiaAsig  = b.id_asignatura && parseInt(b.id_asignatura) !== a.id_asignatura;
+    if (cambiaCurso || cambiaAsig) {
+      const hist = await client.query(
+        'SELECT COUNT(*)::int AS total FROM asistencia_cabecera WHERE id_horario = $1', [id]);
+      if (hist.rows[0].total > 0) {
+        await client.query('ROLLBACK');
+        return res.status(409).json({
+          error: `Esta clase ya tiene ${hist.rows[0].total} registro(s) de asistencia: no se puede cambiar su curso ni su asignatura. ` +
+                 'Crea un bloque nuevo para la otra clase.'
+        });
+      }
+    }
 
     // Se valida el bloque tal como quedaría después de editar
     const final = {
@@ -263,6 +282,7 @@ router.put('/:id', verificarToken, soloAdmin, async (req, res) => {
     if (err.code === '23505') {
       return res.status(409).json({ error: 'Ya existe un horario con esos datos' });
     }
+    if (responderErrorBD(res, err)) return;
     console.error('[PUT /horarios/:id]', err.message);
     res.status(500).json({ error: 'Error al actualizar horario' });
   } finally { client.release(); }
@@ -296,6 +316,7 @@ router.delete('/:id', verificarToken, soloAdmin, async (req, res) => {
     if (!result.rows.length) return res.status(404).json({ error: 'Horario no encontrado' });
     res.json({ mensaje: 'Horario eliminado correctamente' });
   } catch (err) {
+    if (responderErrorBD(res, err)) return;
     console.error('[DELETE /horarios/:id]', err.message);
     res.status(500).json({ error: 'Error al eliminar horario' });
   }

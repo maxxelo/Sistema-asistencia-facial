@@ -1,6 +1,7 @@
 const express = require('express');
 const router  = express.Router();
 const pool    = require('../db/connection');
+const { responderErrorBD } = require('../lib/errores');
 const { verificarToken, soloAdmin, adminOProfesor } = require('../middleware/auth');
 
 // =====================================================
@@ -15,6 +16,7 @@ router.get('/', verificarToken, adminOProfesor, async (req, res) => {
     );
     res.json(result.rows);
   } catch (err) {
+    if (responderErrorBD(res, err)) return;
     console.error('[GET /aulas]', err.message);
     res.status(500).json({ error: 'Error al obtener aulas' });
   }
@@ -45,6 +47,7 @@ router.post('/', verificarToken, soloAdmin, async (req, res) => {
     if (err.code === '23505') {
       return res.status(409).json({ error: `Ya existe un aula con el código "${req.body.codigo}"` });
     }
+    if (responderErrorBD(res, err)) return;
     console.error('[POST /aulas]', err.message);
     res.status(500).json({ error: 'Error al crear aula' });
   }
@@ -93,6 +96,7 @@ router.put('/:id', verificarToken, soloAdmin, async (req, res) => {
     if (err.code === '23505') {
       return res.status(409).json({ error: 'Ya existe un aula con ese código' });
     }
+    if (responderErrorBD(res, err)) return;
     console.error('[PUT /aulas/:id]', err.message);
     res.status(500).json({ error: 'Error al actualizar aula' });
   } finally { client.release(); }
@@ -126,6 +130,7 @@ router.delete('/:id', verificarToken, soloAdmin, async (req, res) => {
     if (!result.rows.length) return res.status(404).json({ error: 'Aula no encontrada' });
     res.json({ mensaje: `Aula ${result.rows[0].codigo} eliminada correctamente` });
   } catch (err) {
+    if (responderErrorBD(res, err)) return;
     console.error('[DELETE /aulas/:id]', err.message);
     res.status(500).json({ error: 'Error al eliminar aula' });
   }
