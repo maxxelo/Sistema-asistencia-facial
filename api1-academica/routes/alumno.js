@@ -4,6 +4,9 @@ const pool    = require('../db/connection');
 const { verificarToken, soloAdmin, adminOProfesor } = require('../middleware/auth');
 const { registrarOperacion } = require('./bitacora');
 const { validarPersona } = require('../lib/validaciones');
+const { rutUsadoEn } = require('../lib/rutCruzado');
+
+const RUT_DE_APODERADO = 'Ese RUT pertenece a un apoderado: un apoderado no puede ser alumno';
 
 // =====================================================
 // GET /alumnos
@@ -103,6 +106,9 @@ router.post('/', verificarToken, soloAdmin, async (req, res) => {
   if (errorDatos) return res.status(400).json({ error: errorDatos });
 
   try {
+    if (await rutUsadoEn(pool, 'apoderados', rut)) {
+      return res.status(409).json({ error: RUT_DE_APODERADO });
+    }
     const result = await pool.query(
       `INSERT INTO alumnos
          (rut, nombre, apellido_paterno, apellido_materno, email, telefono, direccion, fecha_nacimiento, id_curso)
@@ -174,6 +180,10 @@ router.post('/importar', verificarToken, soloAdmin, async (req, res) => {
       }
 
       try {
+        if (await rutUsadoEn(client, 'apoderados', rut)) {
+          errores.push({ fila, rut, error: RUT_DE_APODERADO });
+          continue;
+        }
         await client.query(
           `INSERT INTO alumnos
              (rut, nombre, apellido_paterno, apellido_materno, email, telefono, id_curso)
@@ -216,6 +226,9 @@ router.put('/:id', verificarToken, soloAdmin, async (req, res) => {
   if (errorDatos) return res.status(400).json({ error: errorDatos });
 
   try {
+    if (rut && await rutUsadoEn(pool, 'apoderados', rut)) {
+      return res.status(409).json({ error: RUT_DE_APODERADO });
+    }
     const result = await pool.query(
       `UPDATE alumnos SET
         rut              = COALESCE($1, rut),

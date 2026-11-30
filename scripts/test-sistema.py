@@ -315,6 +315,12 @@ check("apoderado con parentesco Abuelo/a se acepta", st == 201, f"status {st}: {
 st, r = llamar("POST", BASE1 + "/apoderados",
                {"rut": "16000000-7", "nombre": "Luis Soto", "parentesco": "Vecino"}, token=TOKEN)
 check("parentesco fuera de la lista → 400", st == 400, f"status {st}: {r}")
+st, r = llamar("POST", BASE1 + "/apoderados",
+               {"rut": "11111111-1", "nombre": "Pedro Soto", "parentesco": "Padre"}, token=TOKEN)
+check("apoderado con el RUT de un alumno → 409", st == 409, f"status {st}: {r}")
+st, r = llamar("POST", BASE1 + "/alumnos",
+               {"rut": "15000000-9", "nombre": "Pedro", "apellido_paterno": "Rojas", "id_curso": 1}, token=TOKEN)
+check("alumno con el RUT de un apoderado → 409", st == 409, f"status {st}: {r}")
 st, r = llamar("POST", BASE1 + "/alumnos/importar",
                {"alumnos": [{"rut": "12345678-5", "nombre": "<b>x</b>", "apellido_paterno": "Prueba", "curso": "3°A"}]},
                token=TOKEN)

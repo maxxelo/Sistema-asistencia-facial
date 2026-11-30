@@ -3,6 +3,7 @@ const router  = express.Router();
 const pool    = require('../db/connection');
 const { verificarToken, soloAdmin, adminOProfesor } = require('../middleware/auth');
 const { validarPersona } = require('../lib/validaciones');
+const { rutUsadoEn } = require('../lib/rutCruzado');
 
 // Las mismas opciones que ofrece el formulario
 const PARENTESCOS = ['Madre', 'Padre', 'Abuelo/a', 'Tío/a', 'Tutor legal', 'Otro'];
@@ -70,6 +71,8 @@ router.post('/', verificarToken, soloAdmin, async (req, res) => {
     return res.status(400).json({ error: 'Campos requeridos: rut, nombre' });
   const errorDatos = validarApoderado(req.body);
   if (errorDatos) return res.status(400).json({ error: errorDatos });
+  if (await rutUsadoEn(pool, 'alumnos', rut))
+    return res.status(409).json({ error: 'Ese RUT pertenece a un alumno: un alumno no puede ser apoderado' });
   const client = await pool.connect();
   try {
     await client.query('BEGIN');
@@ -103,6 +106,8 @@ router.put('/:id', verificarToken, soloAdmin, async (req, res) => {
   const idsAlumnos = leerIdsAlumnos(req.body);
   const errorDatos = validarApoderado(req.body);
   if (errorDatos) return res.status(400).json({ error: errorDatos });
+  if (rut && await rutUsadoEn(pool, 'alumnos', rut))
+    return res.status(409).json({ error: 'Ese RUT pertenece a un alumno: un alumno no puede ser apoderado' });
   const client = await pool.connect();
   try {
     await client.query('BEGIN');
