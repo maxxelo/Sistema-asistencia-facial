@@ -209,7 +209,7 @@ router.put('/:id', verificarToken, soloAdmin, async (req, res) => {
   if (isNaN(id)) return res.status(400).json({ error: 'ID inválido' });
 
   const {
-    nombre, apellido_paterno, apellido_materno,
+    rut, nombre, apellido_paterno, apellido_materno,
     email, telefono, direccion, fecha_nacimiento, id_curso
   } = req.body;
   const errorDatos = validarPersona(req.body);
@@ -218,17 +218,18 @@ router.put('/:id', verificarToken, soloAdmin, async (req, res) => {
   try {
     const result = await pool.query(
       `UPDATE alumnos SET
-        nombre           = COALESCE($1, nombre),
-        apellido_paterno = COALESCE($2, apellido_paterno),
-        apellido_materno = COALESCE($3, apellido_materno),
-        email            = COALESCE($4, email),
-        telefono         = COALESCE($5, telefono),
-        direccion        = COALESCE($6, direccion),
-        fecha_nacimiento = COALESCE($7, fecha_nacimiento),
-        id_curso         = COALESCE($8, id_curso)
-       WHERE id = $9
+        rut              = COALESCE($1, rut),
+        nombre           = COALESCE($2, nombre),
+        apellido_paterno = COALESCE($3, apellido_paterno),
+        apellido_materno = COALESCE($4, apellido_materno),
+        email            = COALESCE($5, email),
+        telefono         = COALESCE($6, telefono),
+        direccion        = COALESCE($7, direccion),
+        fecha_nacimiento = COALESCE($8, fecha_nacimiento),
+        id_curso         = COALESCE($9, id_curso)
+       WHERE id = $10
        RETURNING *`,
-      [nombre, apellido_paterno, apellido_materno,
+      [rut?.trim() || null, nombre, apellido_paterno, apellido_materno,
        email, telefono, direccion, fecha_nacimiento,
        id_curso, id]
     );
@@ -239,6 +240,9 @@ router.put('/:id', verificarToken, soloAdmin, async (req, res) => {
     registrarOperacion(req.usuario.id, 'EDITAR alumno', 'alumnos', id);
     res.json(result.rows[0]);
   } catch (err) {
+    if (err.code === '23505') {
+      return res.status(409).json({ error: 'Ya existe un alumno con ese RUT' });
+    }
     console.error('[PUT /alumnos/:id]', err.message);
     res.status(500).json({ error: 'Error al actualizar alumno' });
   }

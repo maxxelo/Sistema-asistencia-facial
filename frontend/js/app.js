@@ -2266,7 +2266,7 @@ function renderFormulario(tipo, d) {
     return `
       <div class="form-group">
         <label>RUT * <small style="color:#888">Ej: 12345678-5</small></label>
-        <input type="text" id="f-rut" value="${v('rut')}" maxlength="10"
+        <input type="text" id="f-rut" value="${v('rut')}" maxlength="12"
                placeholder="12345678-5" autocomplete="off" />
       </div>
       <div class="form-group">
@@ -2356,7 +2356,7 @@ function renderFormulario(tipo, d) {
     return `
       <div class="form-group">
         <label>RUT * <small style="color:#888">Ej: 12345678-5</small></label>
-        <input type="text" id="f-rut" value="${v('rut')}" maxlength="10"
+        <input type="text" id="f-rut" value="${v('rut')}" maxlength="12"
                placeholder="12345678-5" autocomplete="off" />
       </div>
       <div class="form-group">
@@ -2633,7 +2633,7 @@ function renderFormulario(tipo, d) {
   if (tipo === 'apoderado') {
     return `
       <div class="form-group"><label>RUT * <small style="color:#888">Ej: 12345678-5</small></label>
-        <input type="text" id="f-rut" value="${v('rut')}" maxlength="10" placeholder="12345678-5" autocomplete="off" /></div>
+        <input type="text" id="f-rut" value="${v('rut')}" maxlength="12" placeholder="12345678-5" autocomplete="off" /></div>
       <div class="form-group"><label>Nombre completo *</label>
         <input type="text" id="f-nombre" value="${v('nombre')}" placeholder="María González" /></div>
       <div style="display:flex;gap:12px">

@@ -5,8 +5,8 @@
 
 -- Profesor de prueba
 INSERT INTO profesores (rut, nombre, apellido_paterno, apellido_materno, email, especialidad) VALUES
-('12345678-9', 'Carlos', 'González', 'Pérez', 'cgonzalez@colegio.cl', 'Matemáticas'),
-('98765432-1', 'Ana',    'Martínez', 'López', 'amartinez@colegio.cl', 'Lenguaje')
+('12345678-5', 'Carlos', 'González', 'Pérez', 'cgonzalez@colegio.cl', 'Matemáticas'),
+('98765432-5', 'Ana',    'Martínez', 'López', 'amartinez@colegio.cl', 'Lenguaje')
 ON CONFLICT (rut) DO NOTHING;
 
 -- Curso de prueba

@@ -305,6 +305,10 @@ check("nombre con HTML → 400 (no se guarda)", st == 400, f"status {st}: {r}")
 st, r = llamar("POST", BASE1 + "/alumnos",
                {"rut": "12345678-9", "nombre": "Ana", "apellido_paterno": "Prueba", "id_curso": 1}, token=TOKEN)
 check("RUT con dígito verificador malo → 400", st == 400 and "RUT" in str(r.get("error", "")), f"status {st}: {r}")
+st, r = llamar("PUT", BASE1 + "/profesores/2", {"rut": "15000000-9"}, token=TOKEN)
+check("editar el RUT de un profesor lo guarda", st == 200 and r.get("rut") == "15000000-9", f"status {st}: {r}")
+st, r = llamar("PUT", BASE1 + "/profesores/2", {"rut": "15000000-1"}, token=TOKEN)
+check("editar profesor con RUT inválido → 400", st == 400, f"status {st}: {r}")
 st, r = llamar("POST", BASE1 + "/alumnos/importar",
                {"alumnos": [{"rut": "12345678-5", "nombre": "<b>x</b>", "apellido_paterno": "Prueba", "curso": "3°A"}]},
                token=TOKEN)
